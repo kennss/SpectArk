@@ -6,6 +6,8 @@ All notable changes to SpectArk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.2] — 2026-12-29
+
 ### Added
 - **Type or paste a folder path in New Backup.** The source and the destination are now text fields beside
   the folder button: `~/Projects`, a path copied from Terminal (quotes and all), or a hidden folder the open
@@ -253,6 +255,7 @@ the bundle id and existing backups carry over).
 - Dashboard window + menu-bar dropdown with live throughput and free space.
 - Developer ID signed and notarized; universal (Apple Silicon + Intel), macOS 14+.
 
+[1.2.2]: https://github.com/kennss/SpectArk/releases/tag/v1.2.2
 [1.2.1]: https://github.com/kennss/SpectArk/releases/tag/v1.2.1
 [1.2.0]: https://github.com/kennss/SpectArk/releases/tag/v1.2.0
 [1.1.4]: https://github.com/kennss/SpectArk/releases/tag/v1.1.4

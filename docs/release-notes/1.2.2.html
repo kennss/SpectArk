@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!--
+  @file        1.2.2.html
+  @description Sparkle in-app release notes for SpectArk 1.2.2. Bundled into the appcast by
+               scripts/release.sh (copied next to the DMG as SpectArk-1.2.2.html so generate_appcast
+               attaches it). Rendered in the "Update Available" panel; styled for light and dark.
+               The full list is in CHANGELOG.md.
+  @author      Kennt Kim
+  @company     Calida Lab
+  @created     2026-12-29
+  @lastUpdated 2026-12-29
+-->
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 13px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    line-height: 1.5; margin: 0; padding: 14px 16px;
+    color: #1d1d1f; background: transparent;
+  }
+  h1 { font-size: 15px; font-weight: 700; margin: 0 0 4px; }
+  .sub { color: #86868b; font-size: 12px; margin: 0 0 12px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin-bottom: 9px; }
+  b { font-weight: 600; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #f5f5f7; }
+    .sub { color: #98989d; }
+  }
+</style>
+</head>
+<body>
+  <h1>SpectArk 1.2.2</h1>
+  <p class="sub">Type a folder path; no more backing up a backup</p>
+  <ul>
+    <li><b>Type or paste a folder path in New Backup.</b> The source and the destination are now text
+        fields beside the folder button: ~/Projects, a path copied from Terminal (quotes and all), or a
+        hidden folder the open panel would not show. A path is checked as you leave the field and shown
+        as the full path it names; one that is not a folder (or a NAS share not mounted yet) says so
+        under the field.</li>
+    <li><b>A destination inside the folder being backed up is refused.</b> Such a backup would back up
+        its own backups, each pass larger than the last. New Backup now says so under the destination,
+        however the path is spelled, and an existing backup set up that way stops with that message
+        instead of growing. A source folder inside the destination is still fine.</li>
+  </ul>
+</body>
+</html>
