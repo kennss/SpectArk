@@ -6,7 +6,7 @@
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-29
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-29
 //
 //  Notes:
 //  - @Observable + @MainActor (Swift 6). UI reads `jobs` and `state(for:)`; heavy work is on `runner`.
@@ -25,6 +25,9 @@
 //    a share remounted at /Volumes/home-1 is followed and recorded; a destination mounted nowhere fails
 //    the operation — never falling back to whatever folder is at the old path. The job's destination
 //    fields are recorded only here; a settings edit keeps them.
+//  - A destination that is, or lies inside, one of the job's sources is refused (DestinationPlacement): when
+//    the job is created, before anything is written there, and before every pass, once the destination is
+//    located — the walk would otherwise back up the job's own backups.
 //  - When a (browsable) volume is mounted, jobs whose destination was away are found again and resume;
 //    a renamed volume re-locates every job. SpectArk's own NAS images are hidden volumes and ignored.
 //  - Journal hints: a pass replays the FSEvents journal from where the last one stopped, and a long idle
@@ -96,6 +99,7 @@ final class BackupCoordinator {
     /// recovery key when one was just created (show it ONCE).
     func createJob(_ job: BackupJob, password: String?) async throws -> String? {
         var job = job
+        try await DestinationPlacement.checkInBackground(destination: job.destination, sources: job.sources)
         job.record(try await DestinationIdentity.identifyInBackground(newDestination: job.destination))
         var recovery: String?
         if let password { recovery = try await createRepo(for: job, password: password) }
@@ -251,6 +255,7 @@ final class BackupCoordinator {
         let succeeded: Bool
         do {
             let job = try await locate(jobID)
+            try await DestinationPlacement.checkInBackground(destination: job.destination, sources: job.sources)
             updateFreeSpace(jobID)
             let result = try await runner(for: job).run(job: job, neighbors: neighbors(of: job), quietWindow: quietWindow,
                                                         forceCheckpoint: requested, journalHints: hints, progress: progress)

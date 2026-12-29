@@ -6,6 +6,18 @@ All notable changes to SpectArk are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Type or paste a folder path in New Backup.** The source and the destination are now text fields beside
+  the folder button: `~/Projects`, a path copied from Terminal (quotes and all), or a hidden folder the open
+  panel would not show. A path is checked as you leave the field and shown as the full path it names; one
+  that is not a folder (or a NAS share not mounted yet) says so under the field.
+
+### Fixed
+- **A destination inside the folder being backed up is refused.** Such a backup would back up its own
+  backups, each pass larger than the last. New Backup now says so under the destination — whatever the
+  spelling: another case, a symlink, a disk mounted inside the folder — and an existing backup set up that
+  way stops with that message instead of growing. A source folder inside the destination is still fine.
+
 ## [1.2.1] — 2026-11-26
 
 ### Fixed

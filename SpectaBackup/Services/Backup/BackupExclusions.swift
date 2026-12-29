@@ -3,12 +3,12 @@
 //  @description Decides which source entries to skip: built-in system junk (Trashes, Spotlight,
 //               fseventsd, …) and transient Git lock files, user-supplied glob patterns (matched with
 //               fnmatch), and — when the job opts in — rebuildable developer artifacts (dependency
-//               folders, build outputs, caches). The engine also excludes the destination tree
-//               separately to avoid recursion.
+//               folders, build outputs, caches). The destination is not skipped here: a destination
+//               inside a source folder is refused instead (DestinationPlacement).
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-29
-//  @lastUpdated 2026-09-18
+//  @lastUpdated 2026-12-29
 //
 //  Notes:
 //  - Artifact rules never guess from a folder name alone when the name is ambiguous. A directory is

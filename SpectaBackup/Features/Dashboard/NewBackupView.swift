@@ -4,10 +4,14 @@
 //               destination, name it, choose the trigger, and turn on encryption (with a password and
 //               a one-time recovery key) BEFORE the first backup runs — instead of immediately opening
 //               a folder picker. New backups start from the global defaults (Settings).
+//               Each folder is a path field: typed or pasted, or filled by the folder button. A typed path
+//               is checked (FolderPath, off the main actor) when its field loses focus or on Return, shown
+//               as the full path it resolves to, and checked again on Create. A destination inside the
+//               source (DestinationInsideSource, from createJob) is shown under the destination field.
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-30
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-29
 //
 
 import SwiftUI
@@ -18,8 +22,11 @@ struct NewBackupView: View {
     @Environment(\.dismiss) private var dismiss
     var onCreated: (UUID) -> Void = { _ in }
 
-    @State private var source: URL?
-    @State private var destination: URL?
+    @State private var sourcePath = ""
+    @State private var destinationPath = ""
+    @State private var sourceProblem: String?
+    @State private var destinationProblem: String?
+    @FocusState private var focusedPath: PathField?
     @State private var name = ""
     @State private var isRealtime = true
     @State private var intervalCount = 1
@@ -53,6 +60,7 @@ struct NewBackupView: View {
                                                               set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorMessage ?? "") }
+        .onChange(of: focusedPath) { left, _ in if let left { check(left) } }
         .onAppear {
             let defaults = model.settings.jobDefaults
             if case .interval(let spec) = defaults.trigger {
@@ -76,7 +84,7 @@ struct NewBackupView: View {
             Button("Cancel") { dismiss() }
             Button("Create") { create() }
                 .buttonStyle(.borderedProminent).tint(Color.wpDesignYellow).foregroundStyle(.black)
-                .disabled(source == nil || destination == nil)
+                .disabled(isBlank(sourcePath) || isBlank(destinationPath) || isWorking)
         }
         .padding(16)
     }
@@ -85,29 +93,20 @@ struct NewBackupView: View {
 
     private var folderSection: some View {
         section("Folders") {
-            pickerRow(label: "Source",
-                      value: source?.path ?? "Choose a folder to back up",
-                      chosen: source != nil) {
-                if let url = FolderPicker.pick(prompt: "Choose Source",
-                                               message: "Choose the folder to back up.") {
-                    source = url
-                    if name.isEmpty { name = url.lastPathComponent }
-                }
-            }
+            pathRow(label: "Source", placeholder: "~/Projects, or choose a folder",
+                    text: Binding(get: { sourcePath }, set: { sourcePath = $0; sourceProblem = nil }),
+                    problem: sourceProblem, field: .source)
             rowDivider
-            pickerRow(label: "Destination",
-                      value: destination?.path ?? "Choose where backups are stored",
-                      chosen: destination != nil) {
-                destination = FolderPicker.pick(prompt: "Choose Destination",
-                                                message: "Local disk or mounted NAS share.")
-            }
+            pathRow(label: "Destination", placeholder: "/Volumes/Backup, or choose a folder",
+                    text: Binding(get: { destinationPath }, set: { destinationPath = $0; destinationProblem = nil }),
+                    problem: destinationProblem, field: .destination)
             rowDivider
             HStack {
                 Text("Name")
                 Spacer()
                 TextField("Backup name", text: $name)
-                    .multilineTextAlignment(.trailing)
-                    .frame(width: 220)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: Self.fieldWidth)
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
         }
@@ -170,35 +169,102 @@ struct NewBackupView: View {
         }
     }
 
+    // MARK: - Folder paths
+
+    private enum PathField { case source, destination }
+
+    private func path(_ field: PathField) -> String {
+        field == .source ? sourcePath : destinationPath
+    }
+
+    private func isBlank(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Record what checking `field` found: a folder replaces the text with the full path it resolved to
+    /// (and names the backup after a source); a problem is shown under the field.
+    private func apply(_ result: Result<URL, FolderPath.Problem>, to field: PathField) {
+        switch result {
+        case let .success(url):
+            switch field {
+            case .source:
+                sourcePath = url.path
+                sourceProblem = nil
+                if name.isEmpty { name = url.lastPathComponent }
+            case .destination:
+                destinationPath = url.path
+                destinationProblem = nil
+            }
+        case let .failure(problem):
+            if field == .source { sourceProblem = problem.message } else { destinationProblem = problem.message }
+        }
+    }
+
+    /// Check the typed path; a blank field is left alone until Create. A result for text edited since is dropped.
+    private func check(_ field: PathField) {
+        let text = path(field)
+        guard !isBlank(text) else { return }
+        Task {
+            let result = await FolderPath.resolveInBackground(text)
+            guard path(field) == text else { return }
+            apply(result, to: field)
+        }
+    }
+
+    /// The open panel starts at the folder the field already names, if any.
+    private func pickFolder(for field: PathField) {
+        let text = path(field)
+        Task {
+            let start = isBlank(text) ? nil : try? await FolderPath.resolveInBackground(text).get()
+            let picked = field == .source
+                ? FolderPicker.pick(prompt: "Choose Source", message: "Choose the folder to back up.",
+                                    defaultDirectory: start ?? FileManager.default.homeDirectoryForCurrentUser)
+                : FolderPicker.pick(prompt: "Choose Destination", message: "Local disk or mounted NAS share.",
+                                    defaultDirectory: start ?? FileManager.default.homeDirectoryForCurrentUser)
+            if let picked { apply(.success(picked), to: field) }
+        }
+    }
+
     // MARK: - Create
 
     private func create() {
-        guard let source, let destination else {
-            errorMessage = "Choose a source folder and a destination."
-            return
-        }
-        let defaults = model.settings.jobDefaults
-        let job = BackupJob(
-            name: name.isEmpty ? source.lastPathComponent : name,
-            sources: [source], destination: destination,
-            trigger: isRealtime ? .realtime : .interval(IntervalSpec(unit: intervalUnit, count: intervalCount)),
-            retention: defaults.retention,
-            encryptionEnabled: encryptionEnabled)
-
         if encryptionEnabled, password.isEmpty {
             errorMessage = "Enter a password for encryption."
             return
         }
-        // The destination folder is marked (and an encrypted repo created) before the job is added.
+        // Both paths are checked again here: the field holding focus has not been checked yet, and a folder
+        // can go away (or a share unmount) after its field was.
         isWorking = true
+        let typedSource = sourcePath, typedDestination = destinationPath
         let repoPassword = encryptionEnabled ? password : nil
         Task {
+            async let sourceResult = FolderPath.resolveInBackground(typedSource)
+            async let destinationResult = FolderPath.resolveInBackground(typedDestination)
+            let (resolvedSource, resolvedDestination) = await (sourceResult, destinationResult)
+            apply(resolvedSource, to: .source)
+            apply(resolvedDestination, to: .destination)
+            guard case let .success(source) = resolvedSource,
+                  case let .success(destination) = resolvedDestination else {
+                isWorking = false
+                return
+            }
+            let defaults = model.settings.jobDefaults
+            let job = BackupJob(
+                name: name.isEmpty ? source.lastPathComponent : name,
+                sources: [source], destination: destination,
+                trigger: isRealtime ? .realtime : .interval(IntervalSpec(unit: intervalUnit, count: intervalCount)),
+                retention: defaults.retention,
+                encryptionEnabled: encryptionEnabled)
+            // The destination folder is marked (and an encrypted repo created) before the job is added.
             do {
                 let recovery = try await model.coordinator.createJob(job, password: repoPassword)
                 isWorking = false
                 onCreated(job.id)
                 if let recovery { recoveryKey = recovery }   // show once, then dismiss
                 else { dismiss() }
+            } catch let error as DestinationInsideSource {
+                isWorking = false
+                destinationProblem = error.description
             } catch {
                 isWorking = false
                 errorMessage = BackupErrorMessage.describe(error)
@@ -227,18 +293,31 @@ struct NewBackupView: View {
         .padding(.horizontal, 14).padding(.vertical, 11)
     }
 
-    private func pickerRow(label: String, value: String, chosen: Bool, action: @escaping () -> Void) -> some View {
-        HStack {
+    /// Width of the text fields in the Folders section (path fields include their folder button).
+    private static let fieldWidth: CGFloat = 300
+
+    private func pathRow(label: String, placeholder: String, text: Binding<String>,
+                         problem: String?, field: PathField) -> some View {
+        HStack(alignment: .firstTextBaseline) {
             Text(label)
             Spacer()
-            Button(action: action) {
-                HStack(spacing: 5) {
-                    Text(value).lineLimit(1).truncationMode(.middle)
-                        .foregroundStyle(chosen ? .primary : .secondary)
-                        .frame(maxWidth: 280, alignment: .trailing)
-                    Image(systemName: "folder")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    TextField(placeholder, text: text)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .focused($focusedPath, equals: field)
+                        .onSubmit { check(field) }
+                    Button { pickFolder(for: field) } label: { Image(systemName: "folder") }
+                        .help("Choose a folder")
+                }
+                if let problem {
+                    Text(problem)
+                        .font(.caption).foregroundStyle(Color.wpRed)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .frame(width: Self.fieldWidth)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
     }

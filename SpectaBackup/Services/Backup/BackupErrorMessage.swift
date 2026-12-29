@@ -7,7 +7,7 @@
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-30
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-29
 //
 
 import Foundation
@@ -19,6 +19,7 @@ enum BackupErrorMessage {
         // Our own typed errors already carry friendly descriptions.
         if let e = error as? EncryptedBackupError { return e.description }
         if let e = error as? DiskFullError { return e.description }
+        if let e = error as? DestinationInsideSource { return e.description }
         if DiskSpace.isOutOfSpace(error) { return "The backup disk is full." }
         if let e = error as? RepoCryptoError { return e.description }
         if let e = error as? RepoManagerError { return e.description }
