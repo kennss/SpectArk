@@ -6,6 +6,8 @@ All notable changes to SpectArk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.4] — 2026-12-30
+
 ### Fixed
 - **Quitting while a NAS backup runs no longer crashes SpectArk.** Quitting detached every NAS backup image
   at once, even one a backup was still reading or writing inside — which crashed the app, and left the next
@@ -275,6 +277,7 @@ the bundle id and existing backups carry over).
 - Dashboard window + menu-bar dropdown with live throughput and free space.
 - Developer ID signed and notarized; universal (Apple Silicon + Intel), macOS 14+.
 
+[1.2.4]: https://github.com/kennss/SpectArk/releases/tag/v1.2.4
 [1.2.3]: https://github.com/kennss/SpectArk/releases/tag/v1.2.3
 [1.2.2]: https://github.com/kennss/SpectArk/releases/tag/v1.2.2
 [1.2.1]: https://github.com/kennss/SpectArk/releases/tag/v1.2.1
