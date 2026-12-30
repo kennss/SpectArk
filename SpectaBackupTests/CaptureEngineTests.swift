@@ -6,11 +6,13 @@
 //               newly excluded artifacts; a file no checkpoint holds yet, deleted, renamed or moved away
 //               with its folder, seals the state before it first (an edit of one does not, nor does deleting
 //               a file a checkpoint holds); a source file vanishing mid-pass; and crash recovery at every
-//               filesystem step of put/add/remove, after which disk and catalog agree.
+//               filesystem step of put/add/remove, after which disk and catalog agree; a pass stopped for
+//               the quit — while planning (nothing written) or inside a batch (what was done stays, the rest
+//               rolled back, no intent left) — and the next pass finishing the work.
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-09-18
-//  @lastUpdated 2026-11-26
+//  @lastUpdated 2026-12-30
 //
 
 import Darwin
@@ -242,6 +244,49 @@ final class CaptureEngineTests: XCTestCase {
         try pass(at: 16, engine: engine)
         XCTAssertNil(mirror("a.txt"))
         XCTAssertEqual(try files(at: 1)["src/a.txt"], "v1")
+        try assertConsistent()
+    }
+
+    // MARK: - Stopping for the quit
+
+    func testAPassStoppedWhilePlanningWritesNothingAndTheNextDoesItAll() throws {
+        try write("a.txt", "alpha")
+        try write("sub/b.txt", "bravo")
+        let stopping = CaptureEngine(layout: layout, shouldStop: { true })
+        XCTAssertThrowsError(try pass(at: 0, engine: stopping)) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertNil(mirror("a.txt"))
+        XCTAssertTrue(try store().allEntries().isEmpty, "nothing written")
+        XCTAssertFalse(try store().passLeftOpen())
+        XCTAssertTrue(try store().checkpoints().isEmpty)
+
+        let outcome = try pass(at: 1)
+        XCTAssertEqual(outcome.sealed.map(\.seq), [1])
+        XCTAssertEqual(try files(at: 1), ["src/a.txt": "alpha", "src/sub/b.txt": "bravo"])
+        try assertConsistent()
+    }
+
+    func testAPassStoppedInsideABatchKeepsWhatItDidAndTheNextFinishes() throws {
+        let names = ["a", "b", "c", "d", "e", "f"]
+        for name in names { try write("\(name).txt", name + name) }
+        let stop = StopSwitch()
+        let engine = CaptureEngine(layout: layout, shouldStop: { stop.isOn })
+        // The source folder and two files are done; then the quit comes.
+        XCTAssertThrowsError(try engine.runPass(job: job, quietWindow: 0, forceCheckpoint: false,
+                                                now: { self.fixture.time(0) },
+                                                progress: { if $0.filesProcessed == 3 { stop.turnOn() } })) {
+            XCTAssertTrue($0 is CancellationError, "\($0)")
+        }
+        XCTAssertTrue(try store().pendingIntents().isEmpty, "the operations not begun were rolled back")
+        let mirrored = names.filter { mirror("\($0).txt") != nil }
+        XCTAssertEqual(mirrored.count, 2, "what was done before the stop stays done")
+        XCTAssertTrue(try store().passLeftOpen(), "unfinished, like a pass that ran out of room")
+        XCTAssertTrue(try store().checkpoints().isEmpty, "a state that never matched the source is no restore point")
+        try assertConsistent()
+
+        let outcome = try pass(at: 1)
+        XCTAssertEqual(outcome.sealed.map(\.seq), [1])
+        XCTAssertEqual(try files(at: 1), Dictionary(uniqueKeysWithValues: names.map { ("src/\($0).txt", $0 + $0) }))
+        XCTAssertFalse(try store().passLeftOpen())
         try assertConsistent()
     }
 

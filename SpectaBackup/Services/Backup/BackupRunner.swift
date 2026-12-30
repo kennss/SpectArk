@@ -8,7 +8,7 @@
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-29
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-30
 //
 //  Notes:
 //  - One runner per disk (BackupCoordinator, DiskSpace.diskKey): jobs on one disk take turns, jobs on
@@ -35,6 +35,10 @@
 //    is made for what it still has to write, and it goes on from where it stopped; it fails only when
 //    nothing more may be removed (DiskFullError). An encrypted pass's packs are kept meanwhile, so the
 //    retry reuses them. Per-job retention (policy, quota) runs after each pass as before.
+//  - Quitting (AppShutdown): a history pass stops at its next safe point (CaptureEngine.shouldStop) with
+//    CancellationError, and is not seeded or followed by retention once the app is quitting — what is left
+//    is done by the next pass after launch. A browsing session holds its image as a session, not as work
+//    (ImageLease): quitting does not wait for an open restore sheet.
 //
 
 import Darwin
@@ -182,6 +186,7 @@ actor BackupRunner {
         sweepScratch(in: jobRoot)
         let layout = HistoryLayout(jobRoot: jobRoot)
         let legacy = Self.legacyCatalog(at: jobRoot)
+        if AppShutdown.isUnderway { throw CancellationError() }
         if let legacy, let newest = try? await legacy.latestComplete(jobID: job.id), Self.isPlaintext(newest) {
             // An optimisation only: if it fails, the first pass copies the whole source instead.
             _ = try? HistorySeeder(layout: layout).seedIfPristine(
@@ -190,13 +195,15 @@ actor BackupRunner {
         }
         discardLegacyPartials(in: jobRoot)
 
-        let outcome = try CaptureEngine(layout: layout).runPass(job: job, quietWindow: quietWindow,
-                                                                forceCheckpoint: forceCheckpoint,
-                                                                journalHints: journalHints,
-                                                                room: Self.room(for: job, jobRoot: jobRoot, inImage: inImage),
-                                                                progress: progress)
+        let engine = CaptureEngine(layout: layout, shouldStop: { AppShutdown.isUnderway })
+        let outcome = try engine.runPass(job: job, quietWindow: quietWindow,
+                                         forceCheckpoint: forceCheckpoint,
+                                         journalHints: journalHints,
+                                         room: Self.room(for: job, jobRoot: jobRoot, inImage: inImage),
+                                         progress: progress)
         // Inside a NAS image, dropped trees must be gone before it is detached; elsewhere they go in the
-        // background (TreeReaper) so their deletion holds up no pass.
+        // background (TreeReaper) so their deletion holds up no pass. Not while quitting: the next pass does it.
+        if AppShutdown.isUnderway { throw CancellationError() }
         await applyRetention(job: job, layout: layout, jobRoot: jobRoot, legacy: legacy, reapInBackground: !inImage)
         return PassResult(finishedAt: outcome.finishedAt, capabilities: capabilities,
                           deferredCount: outcome.deferredCount, journalCursors: outcome.journalCursors)
@@ -910,13 +917,13 @@ actor BackupRunner {
     static func beginBrowsing(job: BackupJob) throws -> BrowseSession {
         guard try usesImage(job) else { return BrowseSession(plaintextRoot: jobRoot(for: job), lease: nil) }
         let lease = ImageLease.shared(for: job.destination)
-        let mount = try lease.acquire(create: false)
+        let mount = try lease.acquire(create: false, session: true)
         return BrowseSession(plaintextRoot: jobRoot(for: job, inImageAt: mount), lease: lease)
     }
 
     /// Close a session from `beginBrowsing` (once).
     static func endBrowsing(_ session: BrowseSession) {
-        session.lease?.release(flush: false)
+        session.lease?.release(flush: false, session: true)
     }
 
     /// Lists a browsable restore point of an open session item by item.

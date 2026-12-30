@@ -9,7 +9,7 @@
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-09-19
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-30
 //
 //  Notes:
 //  - Not an actor, and independent of BackupRunner's gate: the restore sheet opens a session while a
@@ -32,7 +32,16 @@
 //    now stays wanted and runs when the image is next left unused.
 //  - `peek` looks inside without claiming the image (identifying a destination): read-only, no lock.
 //  - Sleep detaches idle images, skipping any lease busy attaching or compacting (the main thread never
-//    waits on it); quitting detaches everything (SparsebundleManager.detachAll, from AppDelegate).
+//    waits on it).
+//  - Users are work (a pass, the timeline, a restore, a migration, retention) or sessions (an open restore
+//    sheet, `acquire(session: true)`). Work reads and writes inside the image from background threads; a
+//    session only holds it attached and reads it, per call, from the UI.
+//  - Quitting (AppShutdown, `stopping`): no new user is let in and no reclaim or read-only look attaches
+//    anything. The app waits until no lease is at work (`waitUntilNoneAtWork`: the passes stop at their next
+//    safe point), then detaches every image (`detachAllForQuit`) — sessions do not hold that up. An image
+//    still at work when the wait runs out is flushed and left attached, never detached under the work: that
+//    is what crashed the app (SIGBUS in SQLite's mapped WAL index of a catalog inside the image, 2026-12-30).
+//    The next launch attaches it again (attaching an attached image returns its mount).
 //  - Compaction: space retention frees inside an image stays allocated on the share until the image is
 //    compacted (measured). When the idle timer detaches an image, what the share holds for it (band files ×
 //    band size) is compared with what its volume uses (ATTR_VOL_SPACEUSED, measured while still attached):
@@ -76,10 +85,7 @@ final class ImageLease: @unchecked Sendable {
     /// Detach every image nothing is using right now (the Mac is going to sleep). A lease busy attaching
     /// or compacting is skipped rather than waited for.
     static func detachIdle() {
-        registryLock.lock()
-        let leases = Array(registry.values)
-        registryLock.unlock()
-        for lease in leases where lease.lock.try() {
+        for lease in allLeases() where lease.lock.try() {
             lease.detachLocked()
             lease.lock.unlock()
         }
@@ -100,17 +106,23 @@ final class ImageLease: @unchecked Sendable {
     /// Where reclaims run (tests wait for it with `drain`).
     private let queue = DispatchQueue(label: "ai.calidalab.spectabackup.image-lease", qos: .utility)
     private var attachment: SparsebundleManager.Attachment?
+    /// Everything holding the image attached: work and sessions.
     private var users = 0
+    /// The users that are work (see the notes); `working <= users`.
+    private var working = 0
+    /// The app is quitting (AppShutdown in the app): nothing new attaches the image.
+    private let stopping: @Sendable () -> Bool
     /// Bumped by every acquire, so an idle-detach timer armed before it does nothing.
     private var generation = 0
     private var reclaimWanted = false
 
     init(destination: URL, idleTimeout: TimeInterval = 30, compactionThreshold: Int64 = 1 << 30,
-         ledger: CompactionLedger = .shared) {
+         ledger: CompactionLedger = .shared, stopping: @escaping @Sendable () -> Bool = { AppShutdown.isUnderway }) {
         self.destination = destination
         self.idleTimeout = idleTimeout
         self.compactionThreshold = compactionThreshold
         self.ledger = ledger
+        self.stopping = stopping
     }
 
     /// The image exists at the destination. Throws when the share cannot tell (it stopped answering).
@@ -119,20 +131,23 @@ final class ImageLease: @unchecked Sendable {
     }
 
     /// Hold the image attached and return its mount point. `create`: make the image when there is none —
-    /// only a pass does (`capacity`: its size, by default the share's). Pair every successful call with
-    /// `release`.
-    func acquire(capacity: Int64? = nil, create: Bool) throws -> URL {
+    /// only a pass does (`capacity`: its size, by default the share's). `session`: held for the restore UI,
+    /// not for work (see the notes). Throws CancellationError once the app is quitting. Pair every successful
+    /// call with `release`, passing the same `session`.
+    func acquire(capacity: Int64? = nil, create: Bool, session: Bool = false) throws -> URL {
         lock.lock()
         defer { lock.unlock() }
+        guard !stopping() else { throw CancellationError() }
         generation += 1
         let mount = try attachedLocked(create: create, capacity: capacity)
         users += 1
+        if !session { working += 1 }
         return mount
     }
 
-    /// Done with the image. `flush`: the user wrote into it. The last user out runs a wanted reclaim, or
-    /// arms the idle detach.
-    func release(flush: Bool) {
+    /// Done with the image. `flush`: the user wrote into it. `session`: as given to `acquire`. The last user
+    /// out runs a wanted reclaim, or arms the idle detach.
+    func release(flush: Bool, session: Bool = false) {
         lock.lock()
         let current = attachment
         lock.unlock()
@@ -141,6 +156,7 @@ final class ImageLease: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         users -= 1
+        if !session { working -= 1 }
         guard users == 0 else { return }
         if reclaimWanted {
             queue.async { self.reclaim() }
@@ -182,6 +198,7 @@ final class ImageLease: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if let current = attachment, SparsebundleManager.isAttached(current) { return body(current.mountPoint) }
+        guard !stopping() else { return nil }
         guard let look = try? SparsebundleManager.attach(at: destination, readOnly: true) else { return nil }
         defer { SparsebundleManager.detach(look) }
         return body(look.mountPoint)
@@ -190,6 +207,57 @@ final class ImageLease: @unchecked Sendable {
     /// Wait until the reclaims requested so far have run (tests).
     func drain() {
         queue.sync {}
+    }
+
+    // MARK: - Quitting
+
+    /// Work holds the image, or the lease is busy (attaching, detaching, compacting) — never waited for: a
+    /// busy lease counts as at work.
+    var isAtWork: Bool {
+        guard lock.try() else { return true }
+        defer { lock.unlock() }
+        return working > 0
+    }
+
+    /// Detach the image for the app's end, whatever sessions hold it — unless work still does: then it is
+    /// flushed and left attached (see the notes). Blocks while the lease is busy.
+    func detachForQuit() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = attachment else { return }
+        guard working == 0 else {
+            SparsebundleManager.flush(current)
+            Self.log.error("the image at \(self.destination.path, privacy: .public) is left attached at quit: \(self.working) users still at work")
+            return
+        }
+        guard SparsebundleManager.detach(current) else { return }
+        attachment = nil
+    }
+
+    /// Some lease is at work (`isAtWork`) — every lease of the process unless `leases` is given.
+    static func anyAtWork(_ leases: [ImageLease]? = nil) -> Bool {
+        (leases ?? allLeases()).contains { $0.isAtWork }
+    }
+
+    /// Wait until no lease is at work, at most `timeout` seconds. False when the time ran out.
+    static func waitUntilNoneAtWork(_ leases: [ImageLease]? = nil, timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while anyAtWork(leases) {
+            guard Date() < deadline else { return false }
+            usleep(50_000)
+        }
+        return true
+    }
+
+    /// `detachForQuit` for every image of the process (applicationWillTerminate).
+    static func detachAllForQuit() {
+        for lease in allLeases() { lease.detachForQuit() }
+    }
+
+    private static func allLeases() -> [ImageLease] {
+        registryLock.lock()
+        defer { registryLock.unlock() }
+        return Array(registry.values)
     }
 
     /// The image is attached through this lease right now (tests).
@@ -331,7 +399,7 @@ final class ImageLease: @unchecked Sendable {
     private func reclaim() {
         lock.lock()
         defer { lock.unlock() }
-        guard users == 0, reclaimWanted else { return }
+        guard users == 0, reclaimWanted, !stopping() else { return }
         // Attached (again, after a sleep) so the writer lock is ours while the image is judged and
         // reclaimed: another Mac may have added a job to it meanwhile.
         guard let mount = try? attachedLocked(create: false), let current = attachment else { return }

@@ -6,12 +6,13 @@
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-29
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-30
 //
 //  This is the most fragile backup path (review H6) — a network drop can corrupt the embedded
 //  filesystem. Safety measures:
 //  - Attached only while in use: BackupRunner lends one attachment to passes, the timeline and restore,
-//    and detaches it once idle; every attachment is detached when the app quits.
+//    and detaches it once idle. Quitting detaches each image once the work inside it has stopped
+//    (ImageLease.detachAllForQuit) — never under it.
 //  - APFS *journaled* image (resilient to interruption).
 //  - Always detach (caller uses defer); abort the pass on any I/O error rather than retrying. A detach
 //    touches only our volume (checked by UUID at the mount point) and keeps the lock while it is refused.
@@ -100,9 +101,7 @@ struct SparsebundleManager: Sendable {
                 _ = try? run(["detach", mount.path, "-force"])
                 throw SBError.noMountPoint
             }
-            let attachment = Attachment(imageURL: image, mountPoint: mount, lockURL: lockURL, volumeID: id)
-            attachments.insert(attachment)
-            return attachment
+            return Attachment(imageURL: image, mountPoint: mount, lockURL: lockURL, volumeID: id)
         } catch {
             if let lockURL { release(lockURL) }
             throw error
@@ -115,7 +114,6 @@ struct SparsebundleManager: Sendable {
     @discardableResult
     static func detach(_ attachment: Attachment) -> Bool {
         guard detachVolume(attachment) else { return false }
-        attachments.remove(attachment)
         if let lock = attachment.lockURL { release(lock) }
         return true
     }
@@ -123,7 +121,6 @@ struct SparsebundleManager: Sendable {
     /// An attachment whose volume is gone (macOS ejected it): forgotten, its lock released. Never runs
     /// hdiutil — with the volume gone, its old path may hold somebody else's.
     static func forget(_ attachment: Attachment) {
-        attachments.remove(attachment)
         if let lock = attachment.lockURL { release(lock) }
     }
 
@@ -154,14 +151,6 @@ struct SparsebundleManager: Sendable {
     private static func volumeID(at url: URL) -> String? {
         (try? URL(fileURLWithPath: url.path, isDirectory: true)
             .resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
-    }
-
-    /// Images this process has attached and not yet detached.
-    private static let attachments = AttachmentRegistry()
-
-    /// Detach everything this process attached (app termination).
-    static func detachAll() {
-        for attachment in attachments.all() { detach(attachment) }
     }
 
     /// This process no longer holds `lock` — even if the file cannot be removed (a dropped share), it
@@ -198,7 +187,6 @@ struct SparsebundleManager: Sendable {
         // A removal was decided on what the attached volume held: only that volume, still here, backs it.
         let wasAttached = isAttached(attachment)
         guard detachVolume(attachment) else { return .refused }
-        attachments.remove(attachment)
         let reclaiming = reclaims.begin()
         defer { reclaims.end(reclaiming) }   // after the lock is released (defers run last-declared first)
         defer { if let lock = attachment.lockURL { release(lock) } }
@@ -378,7 +366,6 @@ final class LockRegistry: @unchecked Sendable {
     func contains(_ path: String) -> Bool { lock.lock(); defer { lock.unlock() }; return paths.contains(path) }
 }
 
-/// A thread-safe set of attachments.
 /// Reclaims under way: the `hdiutil` each runs, and a way to wait for all of them to end.
 final class ReclaimRegistry: @unchecked Sendable {
     private let lock = NSLock()
@@ -420,13 +407,4 @@ final class ReclaimRegistry: @unchecked Sendable {
         _ = group.wait(timeout: .now() + timeout)
         if !forGood { lock.lock(); stopped = false; lock.unlock() }
     }
-}
-
-final class AttachmentRegistry: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items = Set<SparsebundleManager.Attachment>()
-
-    func insert(_ item: SparsebundleManager.Attachment) { lock.lock(); items.insert(item); lock.unlock() }
-    func remove(_ item: SparsebundleManager.Attachment) { lock.lock(); items.remove(item); lock.unlock() }
-    func all() -> [SparsebundleManager.Attachment] { lock.lock(); defer { lock.unlock() }; return Array(items) }
 }

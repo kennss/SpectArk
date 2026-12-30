@@ -6,7 +6,7 @@
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-29
-//  @lastUpdated 2026-12-29
+//  @lastUpdated 2026-12-30
 //
 //  Notes:
 //  - @Observable + @MainActor (Swift 6). UI reads `jobs` and `state(for:)`; heavy work is on `runner`.
@@ -37,6 +37,11 @@
 //    events, quick — and when nothing the backup would act on happened, the cursors move up to that replay's
 //    start: its next pass starts there. A replay sees everything, SpectArk's own writes (a restore) too; a
 //    pass begun meanwhile discards the check. Hints live in memory only.
+//  - Quitting (AppShutdown): no pass or migration starts any more, and a pass that stops because of it leaves
+//    no error and schedules nothing — the next launch's catch-up pass carries on.
+//  - A failed pass or migration logs its error as it is (subsystem ai.calidalab.spectabackup, category
+//    backup): what the UI shows is BackupErrorMessage's plain reading, which drops the details (an hdiutil
+//    failure's own message, say) needed to tell afterwards what happened.
 //
 
 import AppKit
@@ -72,6 +77,7 @@ final class BackupCoordinator {
     private var passesBegun: [UUID: Int] = [:]
     private var ticks = 0
     private static let log = Logger(subsystem: "ai.calidalab.spectabackup", category: "destination")
+    private static let backupLog = Logger(subsystem: "ai.calidalab.spectabackup", category: "backup")
     /// Per job: the number of the latest `locate` started, and of the latest whose result was taken over —
     /// an older one finishing late must not undo a newer one.
     private var locatesStarted: [UUID: Int] = [:]
@@ -229,7 +235,7 @@ final class BackupCoordinator {
     }
 
     private func startPass(_ jobID: UUID, quietWindow: TimeInterval, requested: Bool) {
-        guard let job = jobs.first(where: { $0.id == jobID }) else { return }
+        guard !AppShutdown.isUnderway, let job = jobs.first(where: { $0.id == jobID }) else { return }
         cancelArmedPass(jobID)   // this pass covers whatever the armed one was for
         schedulers[jobID, default: PassScheduler()].workStarted(.pass(quietWindow: quietWindow, requested: requested))
         var st = state(for: jobID)
@@ -277,6 +283,13 @@ final class BackupCoordinator {
             var st = state(for: jobID)
             st.isRunning = false
             st.throughputBytesPerSec = 0
+            if error is CancellationError || AppShutdown.isUnderway {
+                // Stopped for the quit: nothing failed, and nothing more is scheduled.
+                Self.backupLog.notice("pass of \(job.name, privacy: .public) stopped: SpectArk is quitting")
+                states[jobID] = st
+                return
+            }
+            Self.backupLog.error("pass of \(job.name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
             st.lastError = BackupErrorMessage.describe(error)
             states[jobID] = st
             deferredCount = 0
@@ -463,6 +476,7 @@ final class BackupCoordinator {
                 loadHistory(for: job)
                 succeeded = true
             } catch {
+                Self.backupLog.error("migration of \(job.name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
                 var s = state(for: jobID)
                 s.lastError = "Migration stopped — your plaintext backups are safe. " + BackupErrorMessage.describe(error)
                 states[jobID] = s
@@ -663,6 +677,7 @@ final class BackupCoordinator {
     // MARK: - Performing scheduler actions
 
     private func perform(_ action: PassScheduler.Action, for jobID: UUID) {
+        guard !AppShutdown.isUnderway else { return }
         switch action {
         case .none:
             break

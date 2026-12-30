@@ -9,7 +9,7 @@
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-09-18
-//  @lastUpdated 2026-11-26
+//  @lastUpdated 2026-12-30
 //
 //  Notes:
 //  - A pass about to remove a file (or symlink) that no checkpoint holds — one that entered current/ after
@@ -58,6 +58,13 @@
 //    with what the rest of the plan writes. The check comes first because a full share never fails a
 //    write into a NAS image: the writes are lost silently (measured). The batches before it stay done, so a pass tried again once the disk has made room
 //    (BackupRunner, DiskSpace) goes on from there; `settleInterruptedPass` settles the failed batch first.
+//  - `shouldStop` (the app quitting — AppShutdown) is asked for every item the plan considers, before every
+//    batch, and before every operation of a batch; when it says yes the pass throws CancellationError at that
+//    point. Stopped while planning, nothing was written. Stopped inside a batch, the operations not begun are
+//    rolled back (their intents dropped — nothing of theirs is on disk), the touched directories synced and the
+//    batch resolved, so no intent is left over. Either way the pass stays unfinished like one that ran out of
+//    room: the cursors and verified directories are stored only by `finishPass`, so the next pass looks at
+//    the same places again and does what is left.
 //  - `faultHook` exists for the crash-recovery tests: throwing from it simulates a crash at that step.
 //
 
@@ -121,10 +128,20 @@ struct CaptureEngine: Sendable {
 
     let layout: HistoryLayout
     var faultHook: (@Sendable (Step, String) throws -> Void)?
+    /// Asked at every safe point; true stops the pass there with CancellationError (see the notes).
+    var shouldStop: (@Sendable () -> Bool)?
 
-    init(layout: HistoryLayout, faultHook: (@Sendable (Step, String) throws -> Void)? = nil) {
+    init(layout: HistoryLayout, faultHook: (@Sendable (Step, String) throws -> Void)? = nil,
+         shouldStop: (@Sendable () -> Bool)? = nil) {
         self.layout = layout
         self.faultHook = faultHook
+        self.shouldStop = shouldStop
+    }
+
+    private var stopRequested: Bool { shouldStop?() ?? false }
+
+    private func stopIfRequested() throws {
+        if stopRequested { throw CancellationError() }
     }
 
     // MARK: - Pass
@@ -163,6 +180,7 @@ struct CaptureEngine: Sendable {
         let start = now()
         let scope = try discover(job: job, store: store, hints: journalHints, now: start)
         let plan = try makePlan(job: job, scope: scope, store: store, quietWindow: quietWindow)
+        try stopIfRequested()
         // Removing a file no checkpoint holds would lose it: the state before this pass is sealed first, so
         // the removal retires it into versions/ (docs §3.3.4). That state is the previous pass's end, when
         // current/ matched the source.
@@ -179,6 +197,7 @@ struct CaptureEngine: Sendable {
             // What the rest of the plan writes, this batch included: the room the disk must make before the
             // pass is tried again (BackupRunner). The batches before stay done.
             func stillToWrite() -> Int64 { batches[number...].joined().reduce(Int64(0)) { $0 + $1.bytesWritten } }
+            try stopIfRequested()
             // A batch that would not fit is not begun: a full disk is not waited for — inside a NAS image it
             // never says so (measured: writes into an image whose share is full all succeed, and are gone
             // once it is attached again).
@@ -339,7 +358,7 @@ struct CaptureEngine: Sendable {
     }
 
     private func makePlan(job: BackupJob, scope: Scope, store: HistoryStore, quietWindow: TimeInterval) throws -> Plan {
-        let builder = PlanBuilder(store: store, exclusions: BackupExclusions(job: job))
+        let builder = PlanBuilder(store: store, exclusions: BackupExclusions(job: job), shouldStop: shouldStop)
         // A source dropped from the job leaves current/.
         let names = Set(job.sources.map(\.lastPathComponent))
         for (path, entry) in try store.entryChildren(of: "") where !names.contains(path) {
@@ -357,6 +376,7 @@ struct CaptureEngine: Sendable {
     private final class PlanBuilder {
         private let store: HistoryStore
         private let exclusions: BackupExclusions
+        private let shouldStop: (@Sendable () -> Bool)?
         private var additions: [Operation] = []
         private var removals: [String: HistoryEntry] = [:]
         private var planned = Set<String>()        // paths already added (no duplicates across units)
@@ -368,9 +388,10 @@ struct CaptureEngine: Sendable {
         private var carried = Set<HistoryStore.CarriedDirectory>()
         private var compared = 0
 
-        init(store: HistoryStore, exclusions: BackupExclusions) {
+        init(store: HistoryStore, exclusions: BackupExclusions, shouldStop: (@Sendable () -> Bool)?) {
             self.store = store
             self.exclusions = exclusions
+            self.shouldStop = shouldStop
         }
 
         var plan: Plan {
@@ -498,6 +519,7 @@ struct CaptureEngine: Sendable {
 
         private func consider(_ item: FileEntry, path: String, existing: HistoryEntry?, name: String,
                               session: any SourceReadSession, inLevel: Bool) throws {
+            if shouldStop?() == true { throw CancellationError() }   // nothing written yet
             let kind: HistoryItemKind = item.isSymlink ? .symlink : (item.isDirectory ? .directory : .file)
             var old = existing
             if let existing, existing.kind != kind {
@@ -567,7 +589,14 @@ struct CaptureEngine: Sendable {
         var resolutions: [IntentResolution] = []
         var touched = Set<String>()
         var mirror = MirrorGuard(layout: layout)
-        for (intent, op) in zip(intents, batch) {
+        var stopped = false
+        for (index, (intent, op)) in zip(intents, batch).enumerated() {
+            if stopRequested {
+                // None of these has touched the disk: their intents are simply dropped.
+                resolutions += intents[index...].map { .rollback(intentID: $0.id) }
+                stopped = true
+                break
+            }
             try fault(.logged, intent.path)
             try mirror.check(parentOf: intent.path)
             let target = layout.current(intent.path)
@@ -637,6 +666,7 @@ struct CaptureEngine: Sendable {
             try Syscalls.syncToDevice(directory)
         }
         try store.resolve(resolutions)
+        if stopped { throw CancellationError() }
     }
 
     /// Move the old item into versions/ when a checkpoint contains it, otherwise unlink it. An old item

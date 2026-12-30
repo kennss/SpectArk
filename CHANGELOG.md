@@ -6,6 +6,17 @@ All notable changes to SpectArk are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Quitting while a NAS backup runs no longer crashes SpectArk.** Quitting detached every NAS backup image
+  at once, even one a backup was still reading or writing inside — which crashed the app, and left the next
+  launch unable to open the image for a moment ("The backup image on the NAS couldn't be opened"). Now a
+  quit stops the running backups at their next safe point (between two files; what is left is done at the
+  next launch), waits for them — at most 15 seconds, not for an open restore window — and only then
+  detaches the images. One still busy when the time runs out is left attached rather than pulled away.
+- **A failed backup's error is logged as it is.** The message in the app is a plain reading of it; the
+  details behind it (a disk image tool's own message, say) now go to the system log, so a failure can be
+  traced afterwards.
+
 ## [1.2.3] — 2026-12-30
 
 ### Fixed

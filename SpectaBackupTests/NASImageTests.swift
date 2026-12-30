@@ -7,11 +7,13 @@
 //               image, and never by ejecting another volume at its old path; turning encryption on moves a NAS
 //               job's plaintext out of the image and stops on a catalog it cannot read; an idle image whose
 //               share holds much more than its volume uses is compacted as it is detached, what that gave
-//               back is kept across launches, and a little churn since does not compact it again.
+//               back is kept across launches, and a little churn since does not compact it again; quitting
+//               lets nothing new in, waits for work but not for a browsing session, and never detaches an
+//               image work still holds.
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-09-19
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-30
 //
 //  Notes:
 //  - A temp folder stands in for the share: a job is an image job when the image exists and the job has
@@ -126,6 +128,35 @@ final class NASImageTests: XCTestCase {
         let probe = mount.appendingPathComponent("probe.txt")
         try Data("x".utf8).write(to: probe)
         XCTAssertEqual(try String(contentsOf: probe, encoding: .utf8), "x")
+    }
+
+    // MARK: - Quitting
+
+    func testQuitWaitsForWorkNotForASessionAndNeverDetachesUnderWork() throws {
+        let stop = StopSwitch()
+        let lease = ImageLease(destination: destination, stopping: { stop.isOn })
+        _ = try lease.acquire(create: false, session: true)
+        XCTAssertFalse(lease.isAtWork, "an open restore sheet is no work")
+        let mount = try lease.acquire(create: false)
+        XCTAssertTrue(lease.isAtWork)
+
+        stop.turnOn()
+        XCTAssertThrowsError(try lease.acquire(create: false)) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertFalse(ImageLease.waitUntilNoneAtWork([lease], timeout: 0.2), "work still holds the image")
+        lease.detachForQuit()
+        XCTAssertTrue(lease.isHeld, "never detached under work")
+        var fs = statfs()
+        XCTAssertEqual(statfs(mount.path, &fs), 0)
+        let mountedOn = withUnsafeBytes(of: fs.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        XCTAssertEqual(mountedOn, mount.path, "the image is still mounted there")
+
+        lease.release(flush: true)
+        XCTAssertTrue(ImageLease.waitUntilNoneAtWork([lease], timeout: 1))
+        lease.detachForQuit()
+        XCTAssertFalse(lease.isHeld, "detached although the session still holds it")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lockPath), "the writer lock goes with it")
+        lease.release(flush: false, session: true)   // the sheet closing afterwards changes nothing
+        XCTAssertFalse(lease.isHeld)
     }
 
     // MARK: - Giving the space back
