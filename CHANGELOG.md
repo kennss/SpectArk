@@ -6,6 +6,13 @@ All notable changes to SpectArk are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **The window fits the screen again before Full Disk Access is granted.** Until SpectArk has Full Disk
+  Access, its start screen shows a card asking for it, and that card's wrapping text made the window's
+  minimum height about 2,500 points — taller than any display. The window kept growing past the bottom of
+  the screen and New Backup opened down there, out of reach (#2). The start screen now scrolls when it
+  does not fit, so the window can always be made small.
+
 ## [1.2.2] — 2026-12-29
 
 ### Added

@@ -4,10 +4,12 @@
 //               toolbar +; per-job actions live in a ⋯ menu on each row (Back Up Now / Restore /
 //               Settings / Remove). The sidebar bottom-left opens GLOBAL settings (defaults for new
 //               jobs). The empty state shows the wordmark and a Full Disk Access card when needed.
+//               The window's minimum size is the content's (SwiftUI): every part of it that can grow
+//               tall scrolls, so no state can make the window taller than the screen (#2).
 //  @author      Kennt Kim
 //  @company     Calida Lab
 //  @created     2026-06-29
-//  @lastUpdated 2026-09-19
+//  @lastUpdated 2026-12-30
 //
 
 import SwiftUI
@@ -144,7 +146,22 @@ struct DashboardView: View {
 
     // MARK: - Empty state
 
+    /// The start screen, centered when it fits and scrolling when it does not. It scrolls because SwiftUI
+    /// makes the content's minimum size the window's: measured at the narrowest width, the Full Disk Access
+    /// card's wrapping text alone was 2571 pt tall, so the window could not be smaller than that — taller than
+    /// any screen, with a sheet centered below its bottom edge (#2). GeometryReader and ScrollView have no
+    /// minimum height of their own.
     private var emptyState: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                emptyStateContent
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var emptyStateContent: some View {
         VStack(spacing: 28) {
             Image("Wordmark")
                 .resizable()
@@ -158,7 +175,6 @@ struct DashboardView: View {
             }
         }
         .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var fdaCard: some View {
