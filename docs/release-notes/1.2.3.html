@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!--
+  @file        1.2.3.html
+  @description Sparkle in-app release notes for SpectArk 1.2.3. Bundled into the appcast by
+               scripts/release.sh (copied next to the DMG as SpectArk-1.2.3.html so generate_appcast
+               attaches it). Rendered in the "Update Available" panel; styled for light and dark.
+               The full list is in CHANGELOG.md.
+  @author      Kennt Kim
+  @company     Calida Lab
+  @created     2026-12-30
+  @lastUpdated 2026-12-30
+-->
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 13px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    line-height: 1.5; margin: 0; padding: 14px 16px;
+    color: #1d1d1f; background: transparent;
+  }
+  h1 { font-size: 15px; font-weight: 700; margin: 0 0 4px; }
+  .sub { color: #86868b; font-size: 12px; margin: 0 0 12px; }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin-bottom: 9px; }
+  b { font-weight: 600; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #f5f5f7; }
+    .sub { color: #98989d; }
+  }
+</style>
+</head>
+<body>
+  <h1>SpectArk 1.2.3</h1>
+  <p class="sub">The window fits the screen again</p>
+  <ul>
+    <li><b>The window fits the screen again before Full Disk Access is granted.</b> Until SpectArk has
+        Full Disk Access, its start screen shows a card asking for it, and that card made the window
+        taller than any display: the window kept growing past the bottom of the screen and New Backup
+        opened down there, out of reach. The start screen now scrolls when it does not fit, so the
+        window can always be made small.</li>
+  </ul>
+</body>
+</html>

@@ -6,6 +6,8 @@ All notable changes to SpectArk are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.3] — 2026-12-30
+
 ### Fixed
 - **The window fits the screen again before Full Disk Access is granted.** Until SpectArk has Full Disk
   Access, its start screen shows a card asking for it, and that card's wrapping text made the window's
@@ -262,6 +264,7 @@ the bundle id and existing backups carry over).
 - Dashboard window + menu-bar dropdown with live throughput and free space.
 - Developer ID signed and notarized; universal (Apple Silicon + Intel), macOS 14+.
 
+[1.2.3]: https://github.com/kennss/SpectArk/releases/tag/v1.2.3
 [1.2.2]: https://github.com/kennss/SpectArk/releases/tag/v1.2.2
 [1.2.1]: https://github.com/kennss/SpectArk/releases/tag/v1.2.1
 [1.2.0]: https://github.com/kennss/SpectArk/releases/tag/v1.2.0
